@@ -1,0 +1,135 @@
+# Test for open-vela/public-actions ci-real.yml under pull_request_target.
+# Job "before" copies how ci-real.yml handles credentials and cleanup.
+# Job "after" applies the minimal fix. Base branch selects the job.
+# The PoC in the PR only counts matches; it never prints or uploads secrets.
+name: prt-test
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+  actions: read
+
+jobs:
+  before:
+    if: github.event.pull_request.base.ref == 'prt-before'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Repo Sync (as ci-real.yml)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git clone -q -b "$BASE_REF" "https://github.com/$REPO" ws
+
+      - name: Fetch PR (as ci-real.yml)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global user.email "openvela-robot@xiaomi.com"
+          git config --global user.name "openvela-robot"
+          cd ws
+          git fetch -q origin "pull/$PR_NUMBER/head:pr-branch"
+          git cherry-pick $(git rev-list --reverse HEAD.."$PR_HEAD_SHA")
+
+      - name: Docker Login (as ci-real.yml)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker Pull
+        run: docker pull -q ubuntu:24.04
+
+      - name: Build inside Docker (PR code runs here)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/ws":/workspace -w /workspace \
+            ubuntu:24.04 /bin/bash -c "./build.sh"
+
+      - name: Backup CI results (as ci-real.yml)
+        run: |
+          mkdir -p out
+          cp ws/nuttx out/ || true
+
+      - name: Cleanup (as ci-real.yml repo forall)
+        run: |
+          sudo sh -c 'cd ws && git clean -dfx; git reset --hard HEAD' > /dev/null 2>&1 || true
+
+      - name: Report
+        run: |
+          echo "host_marker:"; sudo cat /tmp/prt-marker 2>/dev/null || echo "  none"
+          echo "artifact_token_lines=$(grep -c x-access-token out/nuttx 2>/dev/null || echo 0)"
+
+  after:
+    if: github.event.pull_request.base.ref == 'prt-after'
+    runs-on: ubuntu-24.04
+    steps:
+      # Fix 1: token only in this step's environment, never in ~/.gitconfig.
+      - name: Repo Sync (fixed)
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          git clone -q -b "$BASE_REF" "https://github.com/$REPO" ws
+
+      - name: Fetch PR (fixed)
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          git config --global user.email "openvela-robot@xiaomi.com"
+          git config --global user.name "openvela-robot"
+          cd ws
+          git fetch -q origin "pull/$PR_NUMBER/head:pr-branch"
+          git cherry-pick $(git rev-list --reverse HEAD.."$PR_HEAD_SHA")
+
+      - name: Docker Login
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Fix 2: drop registry credentials before any PR code runs.
+      - name: Docker Pull, then logout
+        run: |
+          docker pull -q ubuntu:24.04
+          docker pull -q alpine/git:latest
+          docker logout ghcr.io
+
+      - name: Build inside Docker (PR code runs here)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/ws":/workspace -w /workspace \
+            ubuntu:24.04 /bin/bash -c "./build.sh"
+
+      - name: Backup CI results
+        run: |
+          mkdir -p out
+          cp ws/nuttx out/ || true
+
+      # Fix 3: git on the PR-touched tree runs only inside the container.
+      - name: Cleanup (fixed, inside Docker)
+        run: |
+          docker run --rm --entrypoint sh -v "$GITHUB_WORKSPACE/ws":/workspace -w /workspace \
+            alpine/git:latest -c "git config --global --add safe.directory '*'; git clean -dfx; git reset --hard HEAD" > /dev/null 2>&1 || true
+
+      - name: Report
+        run: |
+          echo "host_marker:"; sudo cat /tmp/prt-marker 2>/dev/null || echo "  none"
+          echo "artifact_token_lines=$(grep -c x-access-token out/nuttx 2>/dev/null || echo 0)"
