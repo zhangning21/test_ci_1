@@ -20,6 +20,18 @@ jobs:
         run: |
           git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
           git clone -q --depth=1 "https://github.com/$REPO" ws && echo "clone ok"
+      - name: LFS pull (repo synced by goldfish builds)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git lfs install --skip-repo
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          GIT_LFS_SKIP_SMUDGE=0 git clone -q --depth=1 -b dev https://github.com/open-vela/libs_openvela_vela lfs
+          cd lfs
+          git lfs ls-files | head -3
+          f=ap_cmake/libgui_wrapper.a
+          head -c 40 "$f" | grep -q "git-lfs" && { echo "::error::$f is still an LFS pointer"; exit 1; }
+          echo "lfs_ok size=$(stat -c %s "$f") type=$(head -c 8 "$f" | od -An -c | tr -d ' ')"
       - name: Docker Login (as ci-real.yml)
         uses: docker/login-action@v3
         with:
@@ -54,6 +66,18 @@ jobs:
         run: |
           git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
           git clone -q --depth=1 "https://github.com/$REPO" ws && echo "clone ok"
+      - name: LFS pull (repo synced by goldfish builds)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git lfs install --skip-repo
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          GIT_LFS_SKIP_SMUDGE=0 git clone -q --depth=1 -b dev https://github.com/open-vela/libs_openvela_vela lfs
+          cd lfs
+          git lfs ls-files | head -3
+          f=ap_cmake/libgui_wrapper.a
+          head -c 40 "$f" | grep -q "git-lfs" && { echo "::error::$f is still an LFS pointer"; exit 1; }
+          echo "lfs_ok size=$(stat -c %s "$f") type=$(head -c 8 "$f" | od -An -c | tr -d ' ')"
       - name: Docker Login (as ci-real.yml)
         uses: docker/login-action@v3
         with:
