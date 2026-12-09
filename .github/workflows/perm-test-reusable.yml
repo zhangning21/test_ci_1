@@ -1,0 +1,78 @@
+# Reusable, same shape as ci-real.yml: top-level permissions, and a build
+# job that may narrow them. "inherit" is today's ci-tasks; "narrowed" is
+# the proposed fix. Each job asserts what its GITHUB_TOKEN can do.
+name: perm-test-reusable
+on:
+  workflow_call:
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+  actions: read
+jobs:
+  inherit:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Repo Sync (token via insteadOf, as ci-real.yml)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git clone -q --depth=1 "https://github.com/$REPO" ws && echo "clone ok"
+      - name: Docker Login (as ci-real.yml)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker Pull (same image as ci-real.yml)
+        run: docker pull -q ghcr.io/open-vela/openvela-ci-linux_from_apache-nuttx:latest
+      - name: Probe token write access
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          JOB: ${{ github.job }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: token ${GITHUB_TOKEN}" \
+            "https://api.github.com/repos/$REPO/statuses/$SHA" \
+            -d "{\"state\":\"success\",\"context\":\"perm-probe/$JOB\"}")
+          echo "statuses_write_http=$code"
+          if [ "$JOB" = narrowed ]; then expect=403; else expect=201; fi
+          [ "$code" = "$expect" ] || { echo "::error::expected $expect, got $code"; exit 1; }
+  narrowed:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Repo Sync (token via insteadOf, as ci-real.yml)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git clone -q --depth=1 "https://github.com/$REPO" ws && echo "clone ok"
+      - name: Docker Login (as ci-real.yml)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker Pull (same image as ci-real.yml)
+        run: docker pull -q ghcr.io/open-vela/openvela-ci-linux_from_apache-nuttx:latest
+      - name: Probe token write access
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          JOB: ${{ github.job }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: token ${GITHUB_TOKEN}" \
+            "https://api.github.com/repos/$REPO/statuses/$SHA" \
+            -d "{\"state\":\"success\",\"context\":\"perm-probe/$JOB\"}")
+          echo "statuses_write_http=$code"
+          if [ "$JOB" = narrowed ]; then expect=403; else expect=201; fi
+          [ "$code" = "$expect" ] || { echo "::error::expected $expect, got $code"; exit 1; }
